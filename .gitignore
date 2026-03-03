@@ -1,0 +1,13 @@
+__pycache__/
+*.pyc
+venv/
+.env
+*.db
+*.log
+*.html
+.claude/
+meta_config.json
+bot_stdout.log
+bot_stderr.log
+meta_stdout.log
+meta_stderr.log
