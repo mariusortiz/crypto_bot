@@ -381,6 +381,253 @@ async def evaluate_stacking(
     return opp.to_dict()
 
 
+# ── Emergency Stop routes ──────────────────────────────
+
+@router.get("/emergency/status")
+async def emergency_status():
+    """Get current emergency stop status."""
+    from yield_pilot.execution.emergency import get_emergency_stop
+    stop = get_emergency_stop()
+    return stop.status
+
+
+@router.post("/emergency/trigger")
+async def emergency_trigger(
+    reason: str = Query(default="manual"),
+    details: str = Query(default="Manual emergency stop"),
+):
+    """Trigger emergency stop (halts all execution)."""
+    from yield_pilot.execution.emergency import get_emergency_stop, StopReason
+    stop = get_emergency_stop()
+
+    reason_map = {
+        "manual": StopReason.MANUAL,
+        "health": StopReason.HEALTH_CRITICAL,
+        "depeg": StopReason.DEPEG,
+        "exploit": StopReason.EXPLOIT_SUSPECTED,
+    }
+    stop.trigger(reason_map.get(reason, StopReason.MANUAL), details, triggered_by="api")
+
+    # Send notification
+    from yield_pilot.notifications import get_notification_manager, emergency_notification
+    nm = get_notification_manager()
+    await nm.send(emergency_notification(reason, details))
+
+    return stop.status
+
+
+@router.post("/emergency/resume")
+async def emergency_resume(
+    reason: str = Query(default="Manual resume after investigation"),
+):
+    """Resume execution after emergency stop."""
+    from yield_pilot.execution.emergency import get_emergency_stop
+    stop = get_emergency_stop()
+    stop.resume(reason, triggered_by="api")
+    return stop.status
+
+
+@router.post("/emergency/pause-chain")
+async def pause_chain(
+    chain: str = Query(...),
+    reason: str = Query(default="Manual chain pause"),
+):
+    """Pause execution on a specific chain."""
+    from yield_pilot.execution.emergency import get_emergency_stop
+    stop = get_emergency_stop()
+    stop.pause_chain(chain, reason)
+    return {"paused": chain, "reason": reason}
+
+
+@router.post("/emergency/resume-chain")
+async def resume_chain(chain: str = Query(...)):
+    """Resume execution on a specific chain."""
+    from yield_pilot.execution.emergency import get_emergency_stop
+    stop = get_emergency_stop()
+    stop.resume_chain(chain)
+    return {"resumed": chain}
+
+
+# ── Whitelist routes ───────────────────────────────────
+
+@router.get("/whitelist")
+async def get_whitelist_data():
+    """Get whitelisted protocols."""
+    from yield_pilot.execution.whitelist import get_whitelist
+    wl = get_whitelist()
+    return {"whitelist": wl.get_whitelist()}
+
+
+@router.get("/blacklist")
+async def get_blacklist_data():
+    """Get blacklisted vaults/protocols."""
+    from yield_pilot.execution.whitelist import get_whitelist
+    wl = get_whitelist()
+    return {"blacklist": wl.get_blacklist()}
+
+
+@router.post("/whitelist/add")
+async def whitelist_add(
+    protocol: str = Query(...),
+    chains: str = Query(default=""),
+    notes: str = Query(default=""),
+):
+    """Add a protocol to the whitelist."""
+    from yield_pilot.execution.whitelist import get_whitelist
+    wl = get_whitelist()
+    chain_list = [c.strip() for c in chains.split(",") if c.strip()] if chains else []
+    wl.add_protocol(protocol, chain_list, notes=notes)
+    return {"added": protocol, "chains": chain_list}
+
+
+@router.post("/blacklist/vault")
+async def blacklist_vault(
+    vault_id: str = Query(...),
+    reason: str = Query(default="Manual blacklist"),
+    expires_hours: int = Query(default=0),
+):
+    """Blacklist a specific vault."""
+    from yield_pilot.execution.whitelist import get_whitelist
+    wl = get_whitelist()
+    wl.blacklist_vault(vault_id, reason, expires_hours=expires_hours or None)
+    return {"blacklisted": vault_id, "reason": reason}
+
+
+@router.post("/blacklist/remove")
+async def remove_blacklist(identifier: str = Query(...)):
+    """Remove a vault or protocol from the blacklist."""
+    from yield_pilot.execution.whitelist import get_whitelist
+    wl = get_whitelist()
+    wl.unblacklist(identifier)
+    return {"unblacklisted": identifier}
+
+
+@router.get("/whitelist/check")
+async def check_whitelist(
+    vault_id: str = Query(...),
+    protocol: str = Query(...),
+    chain: str = Query(...),
+):
+    """Check if a vault is allowed for execution."""
+    from yield_pilot.execution.whitelist import get_whitelist
+    wl = get_whitelist()
+    allowed = wl.is_allowed(vault_id, protocol, chain)
+    return {"vault_id": vault_id, "protocol": protocol, "chain": chain, "allowed": allowed}
+
+
+# ── Notification routes ────────────────────────────────
+
+@router.get("/notifications/history")
+async def notification_history(limit: int = Query(default=50, le=200)):
+    """Get recent notification history."""
+    from yield_pilot.notifications import get_notification_manager
+    nm = get_notification_manager()
+    return {"notifications": nm.get_history(limit)}
+
+
+@router.post("/notifications/configure/telegram")
+async def configure_telegram(
+    bot_token: str = Query(...),
+    chat_id: str = Query(...),
+    min_level: str = Query(default="warning"),
+):
+    """Configure Telegram notifications."""
+    from yield_pilot.notifications import (
+        get_notification_manager,
+        ChannelConfig,
+        NotificationChannel,
+        NotificationLevel,
+    )
+    nm = get_notification_manager()
+    level_map = {
+        "info": NotificationLevel.INFO,
+        "warning": NotificationLevel.WARNING,
+        "critical": NotificationLevel.CRITICAL,
+    }
+    nm.add_channel(
+        ChannelConfig(
+            channel=NotificationChannel.TELEGRAM,
+            telegram_bot_token=bot_token,
+            telegram_chat_id=chat_id,
+            min_level=level_map.get(min_level, NotificationLevel.WARNING),
+        )
+    )
+    return {"status": "configured", "channel": "telegram", "min_level": min_level}
+
+
+@router.post("/notifications/configure/webhook")
+async def configure_webhook(
+    url: str = Query(...),
+    min_level: str = Query(default="warning"),
+):
+    """Configure webhook notifications."""
+    from yield_pilot.notifications import (
+        get_notification_manager,
+        ChannelConfig,
+        NotificationChannel,
+        NotificationLevel,
+    )
+    nm = get_notification_manager()
+    level_map = {
+        "info": NotificationLevel.INFO,
+        "warning": NotificationLevel.WARNING,
+        "critical": NotificationLevel.CRITICAL,
+    }
+    nm.add_channel(
+        ChannelConfig(
+            channel=NotificationChannel.WEBHOOK,
+            webhook_url=url,
+            min_level=level_map.get(min_level, NotificationLevel.WARNING),
+        )
+    )
+    return {"status": "configured", "channel": "webhook", "url": url}
+
+
+@router.post("/notifications/test")
+async def test_notification():
+    """Send a test notification to all configured channels."""
+    from yield_pilot.notifications import (
+        get_notification_manager,
+        Notification,
+        NotificationLevel,
+    )
+    nm = get_notification_manager()
+    result = await nm.send(
+        Notification(
+            title="Test Notification",
+            message="YieldPilot notification system is working!",
+            level=NotificationLevel.INFO,
+            data={"test": True},
+        )
+    )
+    return {"sent_to": result}
+
+
+# ── Cache routes ───────────────────────────────────────
+
+@router.get("/cache/status")
+async def cache_status():
+    """Get cache status (Redis or in-memory fallback)."""
+    from yield_pilot.cache import get_cache
+    cache = get_cache()
+    return {
+        "backend": "redis" if cache.is_redis else "in_memory",
+        "redis_url": "configured",
+    }
+
+
+@router.post("/cache/clear")
+async def clear_cache(namespace: str = Query(default="")):
+    """Clear cache (all or by namespace)."""
+    from yield_pilot.cache import get_cache
+    cache = get_cache()
+    if namespace:
+        count = await cache.clear_namespace(namespace)
+        return {"cleared": namespace, "keys_removed": count}
+    await cache.clear_all()
+    return {"cleared": "all"}
+
+
 def _count_by_source(vaults) -> dict[str, int]:
     counts: dict[str, int] = {}
     for v in vaults:

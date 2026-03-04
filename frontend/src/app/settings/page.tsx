@@ -1,13 +1,16 @@
 "use client";
 
 import { useState, useEffect } from "react";
-import { Globe, Info, Zap } from "lucide-react";
-import { api, type ChainInfo, type ProfileInfo } from "@/lib/api";
+import { Globe, Info, Zap, ShieldCheck, OctagonX, Database } from "lucide-react";
+import { api, type ChainInfo, type ProfileInfo, type EmergencyStatus, type WhitelistEntry } from "@/lib/api";
 
 export default function SettingsPage() {
   const [chains, setChains] = useState<Record<string, ChainInfo>>({});
   const [profiles, setProfiles] = useState<Record<string, ProfileInfo>>({});
   const [schedulerStatus, setSchedulerStatus] = useState<string>("unknown");
+  const [emergencyStatus, setEmergencyStatus] = useState<EmergencyStatus | null>(null);
+  const [whitelist, setWhitelist] = useState<WhitelistEntry[]>([]);
+  const [cacheBackend, setCacheBackend] = useState<string>("unknown");
 
   useEffect(() => {
     const load = async () => {
@@ -22,6 +25,19 @@ export default function SettingsPage() {
         setSchedulerStatus((scheduler as Record<string, string>).message || "unknown");
       } catch {
         // API may not be running
+      }
+
+      try {
+        const [estatus, wl, cache] = await Promise.all([
+          api.getEmergencyStatus(),
+          api.getWhitelist(),
+          api.getCacheStatus(),
+        ]);
+        setEmergencyStatus(estatus);
+        setWhitelist(wl.whitelist);
+        setCacheBackend(cache.backend);
+      } catch {
+        // New endpoints may not be available
       }
     };
     load();
@@ -81,6 +97,72 @@ export default function SettingsPage() {
           ))}
         </div>
       </div>
+
+      {/* Emergency & Cache Status */}
+      <div className="grid grid-cols-2 gap-4">
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-5">
+          <h3 className="font-semibold text-white mb-4 flex items-center gap-2">
+            <OctagonX className="w-4 h-4 text-red-400" />
+            Emergency Stop
+          </h3>
+          {emergencyStatus ? (
+            <div className="space-y-2">
+              <div className="flex items-center gap-2">
+                <div className={`w-2.5 h-2.5 rounded-full ${emergencyStatus.stopped ? "bg-red-500" : "bg-emerald-500"}`} />
+                <span className="text-sm text-zinc-300">
+                  {emergencyStatus.stopped ? "STOPPED" : "Normal Operation"}
+                </span>
+              </div>
+              {emergencyStatus.stopped && (
+                <p className="text-xs text-red-400 mt-1">{emergencyStatus.details}</p>
+              )}
+              {emergencyStatus.paused_chains.length > 0 && (
+                <p className="text-xs text-zinc-500">
+                  Paused chains: {emergencyStatus.paused_chains.join(", ")}
+                </p>
+              )}
+            </div>
+          ) : (
+            <p className="text-sm text-zinc-500">Not connected</p>
+          )}
+        </div>
+
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-5">
+          <h3 className="font-semibold text-white mb-4 flex items-center gap-2">
+            <Database className="w-4 h-4 text-indigo-400" />
+            Cache
+          </h3>
+          <div className="space-y-2">
+            <div className="flex justify-between text-sm">
+              <span className="text-zinc-500">Backend</span>
+              <span className="text-zinc-300 font-mono">{cacheBackend}</span>
+            </div>
+          </div>
+        </div>
+      </div>
+
+      {/* Trusted Protocols */}
+      {whitelist.length > 0 && (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-5">
+          <h3 className="font-semibold text-white mb-4 flex items-center gap-2">
+            <ShieldCheck className="w-4 h-4 text-emerald-400" />
+            Trusted Protocols ({whitelist.length})
+          </h3>
+          <div className="grid grid-cols-5 gap-2">
+            {whitelist.map((entry) => (
+              <div
+                key={entry.protocol}
+                className="rounded-lg border border-zinc-800 p-2.5 hover:bg-zinc-800/30 transition-colors"
+              >
+                <p className="text-xs font-medium text-zinc-200">{entry.protocol}</p>
+                <p className="text-[10px] text-zinc-500 mt-0.5">
+                  {entry.chains.length > 0 ? entry.chains.slice(0, 3).join(", ") : "All chains"}
+                </p>
+              </div>
+            ))}
+          </div>
+        </div>
+      )}
 
       {/* Profiles */}
       <div className="rounded-xl border border-zinc-800 bg-zinc-900/80 p-5">

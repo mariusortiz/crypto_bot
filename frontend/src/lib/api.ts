@@ -116,6 +116,47 @@ export interface ProfileInfo {
   constraints: Record<string, unknown>;
 }
 
+export interface EmergencyStatus {
+  stopped: boolean;
+  reason: string | null;
+  details: string;
+  stopped_at: string | null;
+  paused_chains: string[];
+  paused_vaults: string[];
+  recent_events: Array<{
+    action: string;
+    reason: string;
+    details: string;
+    timestamp: string;
+    triggered_by: string;
+  }>;
+}
+
+export interface WhitelistEntry {
+  protocol: string;
+  chains: string[];
+  max_allocation_pct: number;
+  audit_url: string;
+  notes: string;
+  added_at: string;
+}
+
+export interface BlacklistEntry {
+  identifier: string;
+  type: string;
+  reason: string;
+  auto_added: boolean;
+  added_at: string;
+  expires_at: string | null;
+}
+
+export interface VaultHistoryPoint {
+  apy_total: number;
+  apy_base: number;
+  tvl_usd: number;
+  timestamp: string;
+}
+
 // ── API Functions ─────────────────────────────────────
 
 export const api = {
@@ -184,6 +225,47 @@ export const api = {
 
   // Scheduler
   getSchedulerStatus: () => fetchAPI<Record<string, unknown>>("/scheduler/status"),
+
+  // Vault history
+  getVaultHistory: (vaultId: string, days = 30) =>
+    fetchAPI<{ vault_id: string; data_points: number; history: VaultHistoryPoint[] }>(
+      `/vault/${vaultId}/history?days=${days}`
+    ),
+
+  // Emergency
+  getEmergencyStatus: () => fetchAPI<EmergencyStatus>("/emergency/status"),
+  triggerEmergency: (reason = "manual", details = "Manual stop") =>
+    fetchAPI<EmergencyStatus>(
+      `/emergency/trigger?reason=${reason}&details=${encodeURIComponent(details)}`,
+      { method: "POST" }
+    ),
+  resumeEmergency: (reason = "Manual resume") =>
+    fetchAPI<EmergencyStatus>(
+      `/emergency/resume?reason=${encodeURIComponent(reason)}`,
+      { method: "POST" }
+    ),
+
+  // Whitelist
+  getWhitelist: () =>
+    fetchAPI<{ whitelist: WhitelistEntry[] }>("/whitelist"),
+  getBlacklist: () =>
+    fetchAPI<{ blacklist: BlacklistEntry[] }>("/blacklist"),
+  checkWhitelist: (vaultId: string, protocol: string, chain: string) =>
+    fetchAPI<{ allowed: boolean }>(
+      `/whitelist/check?vault_id=${vaultId}&protocol=${protocol}&chain=${chain}`
+    ),
+
+  // Notifications
+  getNotificationHistory: (limit = 50) =>
+    fetchAPI<{ notifications: unknown[] }>(`/notifications/history?limit=${limit}`),
+  testNotification: () =>
+    fetchAPI<{ sent_to: Record<string, boolean> }>("/notifications/test", { method: "POST" }),
+
+  // Cache
+  getCacheStatus: () =>
+    fetchAPI<{ backend: string; redis_url: string }>("/cache/status"),
+  clearCache: (namespace = "") =>
+    fetchAPI<{ cleared: string }>(`/cache/clear?namespace=${namespace}`, { method: "POST" }),
 };
 
 // ── SWR Fetcher ───────────────────────────────────────

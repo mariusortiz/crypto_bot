@@ -10,15 +10,21 @@ import {
   Layers,
   AlertTriangle,
   BarChart3,
+  PieChart,
+  OctagonX,
 } from "lucide-react";
+import { useAccount } from "wagmi";
 import { StatCard } from "@/components/stat-card";
 import { VaultTable } from "@/components/vault-table";
-import { api, type CycleResult, type Vault } from "@/lib/api";
+import { AllocationPie } from "@/components/allocation-pie";
+import { APYChart } from "@/components/apy-chart";
+import { api, type CycleResult, type Vault, type VaultHistoryPoint, type EmergencyStatus } from "@/lib/api";
 import { formatUSD, formatAPY, cn, profileColor } from "@/lib/utils";
 
 type Profile = "conservative" | "balanced" | "aggressive" | "degen";
 
 export default function Dashboard() {
+  const { address, isConnected } = useAccount();
   const [profile, setProfile] = useState<Profile>("balanced");
   const [depositUsd, setDepositUsd] = useState(10000);
   const [loading, setLoading] = useState(false);
@@ -26,6 +32,8 @@ export default function Dashboard() {
   const [vaults, setVaults] = useState<Vault[]>([]);
   const [regime, setRegime] = useState<string>("unknown");
   const [healthAlerts, setHealthAlerts] = useState(0);
+  const [emergencyStatus, setEmergencyStatus] = useState<EmergencyStatus | null>(null);
+  const [topVaultHistory, setTopVaultHistory] = useState<VaultHistoryPoint[]>([]);
   const [error, setError] = useState<string | null>(null);
 
   const runCycle = async () => {
@@ -50,6 +58,23 @@ export default function Dashboard() {
         setHealthAlerts(healthData.critical);
       } catch {
         // Health not available
+      }
+
+      try {
+        const estatus = await api.getEmergencyStatus();
+        setEmergencyStatus(estatus);
+      } catch {
+        // Emergency status not available
+      }
+
+      // Fetch history for top allocation
+      if (result.allocations.length > 0) {
+        try {
+          const hist = await api.getVaultHistory(result.allocations[0].vault_id, 30);
+          setTopVaultHistory(hist.history);
+        } catch {
+          // History not available
+        }
       }
     } catch (e) {
       setError(e instanceof Error ? e.message : "Failed to connect to API");
@@ -154,64 +179,118 @@ export default function Dashboard() {
         />
       </div>
 
-      {/* Allocations */}
+      {/* Emergency banner */}
+      {emergencyStatus?.stopped && (
+        <div className="rounded-lg border border-red-500/40 bg-red-500/10 px-4 py-3 flex items-center gap-3">
+          <OctagonX className="w-5 h-5 text-red-400 flex-shrink-0" />
+          <div className="flex-1">
+            <p className="text-sm font-medium text-red-400">Emergency Stop Active</p>
+            <p className="text-xs text-red-400/70 mt-0.5">
+              {emergencyStatus.details || emergencyStatus.reason || "All execution halted"}
+            </p>
+          </div>
+        </div>
+      )}
+
+      {/* Wallet connected banner */}
+      {isConnected && address && (
+        <div className="rounded-lg border border-indigo-500/20 bg-indigo-500/5 px-4 py-2 flex items-center gap-2">
+          <Wallet className="w-4 h-4 text-indigo-400" />
+          <span className="text-xs text-indigo-300 font-mono">
+            {address.slice(0, 6)}...{address.slice(-4)}
+          </span>
+          <span className="text-xs text-zinc-500 ml-2">Connected — ready for execution</span>
+        </div>
+      )}
+
+      {/* Allocations + Pie chart */}
       {cycleResult && cycleResult.allocations.length > 0 && (
-        <div className="rounded-xl border border-zinc-800 bg-zinc-900/80">
-          <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
-            <div className="flex items-center gap-2">
-              <BarChart3 className="w-4 h-4 text-indigo-400" />
-              <h2 className="font-semibold text-white">
-                Optimal Allocation
-              </h2>
+        <div className="grid grid-cols-3 gap-4">
+          {/* Allocation bars */}
+          <div className="col-span-2 rounded-xl border border-zinc-800 bg-zinc-900/80">
+            <div className="px-5 py-4 border-b border-zinc-800 flex items-center justify-between">
+              <div className="flex items-center gap-2">
+                <BarChart3 className="w-4 h-4 text-indigo-400" />
+                <h2 className="font-semibold text-white">
+                  Optimal Allocation
+                </h2>
+              </div>
+              <span className={cn("text-sm font-medium", profileColor(profile))}>
+                {profile} profile
+              </span>
             </div>
-            <span className={cn("text-sm font-medium", profileColor(profile))}>
-              {profile} profile
-            </span>
+            <div className="p-5">
+              <div className="space-y-3">
+                {cycleResult.allocations.map((alloc, i) => (
+                  <div
+                    key={alloc.vault_id}
+                    className="flex items-center gap-4"
+                  >
+                    <div className="w-8 text-xs text-zinc-500 text-right font-mono">
+                      #{i + 1}
+                    </div>
+                    <div className="flex-1">
+                      <div className="flex items-center justify-between mb-1">
+                        <div className="flex items-center gap-2">
+                          <span className="text-sm font-medium text-zinc-200 truncate max-w-[250px]">
+                            {alloc.vault_name}
+                          </span>
+                          <span className="text-xs text-zinc-500">
+                            {alloc.chain} / {alloc.protocol}
+                          </span>
+                        </div>
+                        <div className="flex items-center gap-4 text-sm">
+                          <span className="text-emerald-400 font-mono">
+                            {formatAPY(alloc.apy)}
+                          </span>
+                          <span className="text-white font-medium">
+                            {formatUSD(alloc.amount_usd)}
+                          </span>
+                        </div>
+                      </div>
+                      <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-indigo-500 rounded-full"
+                          style={{
+                            width: `${(alloc.allocation_pct * 100).toFixed(0)}%`,
+                          }}
+                        />
+                      </div>
+                    </div>
+                    <div className="w-12 text-right text-xs text-zinc-500 font-mono">
+                      {(alloc.allocation_pct * 100).toFixed(0)}%
+                    </div>
+                  </div>
+                ))}
+              </div>
+            </div>
+          </div>
+
+          {/* Pie chart */}
+          <div className="rounded-xl border border-zinc-800 bg-zinc-900/80">
+            <div className="px-5 py-4 border-b border-zinc-800 flex items-center gap-2">
+              <PieChart className="w-4 h-4 text-indigo-400" />
+              <h2 className="font-semibold text-white">Distribution</h2>
+            </div>
+            <div className="p-5 flex items-center justify-center">
+              <AllocationPie allocations={cycleResult.allocations} size={180} />
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* APY History Chart */}
+      {topVaultHistory.length > 0 && cycleResult && (
+        <div className="rounded-xl border border-zinc-800 bg-zinc-900/80">
+          <div className="px-5 py-4 border-b border-zinc-800 flex items-center gap-2">
+            <TrendingUp className="w-4 h-4 text-indigo-400" />
+            <h2 className="font-semibold text-white">
+              APY History — {cycleResult.allocations[0]?.vault_name || "Top Vault"}
+            </h2>
+            <span className="text-xs text-zinc-500 ml-2">30 days</span>
           </div>
           <div className="p-5">
-            <div className="space-y-3">
-              {cycleResult.allocations.map((alloc, i) => (
-                <div
-                  key={alloc.vault_id}
-                  className="flex items-center gap-4"
-                >
-                  <div className="w-8 text-xs text-zinc-500 text-right font-mono">
-                    #{i + 1}
-                  </div>
-                  <div className="flex-1">
-                    <div className="flex items-center justify-between mb-1">
-                      <div className="flex items-center gap-2">
-                        <span className="text-sm font-medium text-zinc-200 truncate max-w-[250px]">
-                          {alloc.vault_name}
-                        </span>
-                        <span className="text-xs text-zinc-500">
-                          {alloc.chain} / {alloc.protocol}
-                        </span>
-                      </div>
-                      <div className="flex items-center gap-4 text-sm">
-                        <span className="text-emerald-400 font-mono">
-                          {formatAPY(alloc.apy)}
-                        </span>
-                        <span className="text-white font-medium">
-                          {formatUSD(alloc.amount_usd)}
-                        </span>
-                      </div>
-                    </div>
-                    <div className="w-full h-1.5 bg-zinc-800 rounded-full overflow-hidden">
-                      <div
-                        className="h-full bg-indigo-500 rounded-full"
-                        style={{
-                          width: `${(alloc.allocation_pct * 100).toFixed(0)}%`,
-                        }}
-                      />
-                    </div>
-                  </div>
-                  <div className="w-12 text-right text-xs text-zinc-500 font-mono">
-                    {(alloc.allocation_pct * 100).toFixed(0)}%
-                  </div>
-                </div>
-              ))}
-            </div>
+            <APYChart data={topVaultHistory} height={220} />
           </div>
         </div>
       )}

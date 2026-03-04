@@ -12,6 +12,7 @@ import {
   Zap,
 } from "lucide-react";
 import { cn } from "@/lib/utils";
+import { ConnectWallet } from "@/components/connect-wallet";
 
 const navItems = [
   { href: "/", label: "Dashboard", icon: LayoutDashboard },
@@ -63,6 +64,11 @@ export function Sidebar() {
           );
         })}
       </nav>
+
+      {/* Wallet connection */}
+      <div className="px-3 pb-3">
+        <ConnectWallet />
+      </div>
 
       {/* Status footer */}
       <div className="p-4 border-t border-zinc-800">
