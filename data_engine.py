@@ -1,6 +1,7 @@
 """
-Data Engine — Récupération des données de marché via ccxt (MEXC).
-Gère les candles OHLCV, le ticker et le filtre des paires viables.
+Data Engine V6 — Récupération des données de marché via ccxt (MEXC).
+Gère les candles OHLCV, le ticker, filtre des paires viables.
+V6: Intégration DataCache pour accélérer les backtests.
 """
 import ccxt
 import pandas as pd
@@ -14,7 +15,7 @@ from utils import logger
 class DataEngine:
     """Moteur de données pour récupérer et gérer les données de marché."""
 
-    def __init__(self):
+    def __init__(self, use_cache: bool = True):
         self.exchange = ccxt.mexc({
             "apiKey": config.MEXC_API_KEY,
             "secret": config.MEXC_SECRET,
@@ -23,23 +24,46 @@ class DataEngine:
         })
         self._ticker_cache: dict = {}
         self._candle_cache: dict[str, pd.DataFrame] = {}
-        logger.info("DataEngine initialisé — connecté à MEXC")
+
+        # V6: Data cache integration
+        self._data_cache = None
+        if use_cache and config.DATA_CACHE_ENABLED:
+            try:
+                from data_cache import DataCache
+                self._data_cache = DataCache()
+                logger.info("DataEngine V6 initialisé — MEXC + DataCache ON")
+            except Exception as e:
+                logger.warning(f"DataCache non disponible: {e}")
+                logger.info("DataEngine V6 initialisé — MEXC (sans cache)")
+        else:
+            logger.info("DataEngine initialisé — connecté à MEXC")
 
     def fetch_ohlcv(
         self,
         symbol: str,
         timeframe: str = None,
         limit: int = None,
+        since: int = None,
     ) -> Optional[pd.DataFrame]:
         """
         Récupère les candles OHLCV pour un symbole donné.
+        V6: Essaie le cache local d'abord, puis l'API.
         Retourne un DataFrame pandas avec colonnes:
         timestamp, open, high, low, close, volume
         """
         timeframe = timeframe or config.PRIMARY_TIMEFRAME
         limit = limit or config.CANDLE_LIMIT
+
+        # V6: Try cache first
+        if self._data_cache and since:
+            cached_df = self._data_cache.get_ohlcv(symbol, timeframe, since_ms=since, limit=limit)
+            if cached_df is not None and len(cached_df) >= limit * 0.9:
+                cache_key = f"{symbol}_{timeframe}"
+                self._candle_cache[cache_key] = cached_df
+                return cached_df
+
         try:
-            raw = self.exchange.fetch_ohlcv(symbol, timeframe, limit=limit)
+            raw = self.exchange.fetch_ohlcv(symbol, timeframe, since=since, limit=limit)
             if not raw:
                 logger.warning(f"Pas de données OHLCV pour {symbol}")
                 return None
@@ -54,6 +78,11 @@ class DataEngine:
 
             cache_key = f"{symbol}_{timeframe}"
             self._candle_cache[cache_key] = df
+
+            # V6: Store in local cache for future use
+            if self._data_cache:
+                self._data_cache.store_ohlcv(symbol, timeframe, df)
+
             return df
 
         except ccxt.NetworkError as e:

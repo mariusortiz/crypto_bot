@@ -38,12 +38,28 @@ class Position:
         return self.notional_value / self.leverage if self.leverage > 0 else self.notional_value
 
     def update_trailing_stop(self, current_price: float) -> bool:
+        """
+        Trailing stop progressif: le trail se resserre à mesure que le gain augmente.
+        Utilise config.TRAILING_STAGES pour adapter dynamiquement le %.
+        """
+        # Déterminer le trail % dynamique basé sur le gain depuis l'entrée
+        stages = getattr(config, "TRAILING_STAGES", [(config.TRAILING_STOP_ACTIVATION, config.TRAILING_STOP_PCT)])
+
         if self.side == "long":
             if current_price > self.highest_price:
                 self.highest_price = current_price
             gain_pct = (self.highest_price - self.entry_price) / self.entry_price
-            if gain_pct >= config.TRAILING_STOP_ACTIVATION:
-                new_stop = self.highest_price * (1 - config.TRAILING_STOP_PCT)
+
+            # Trouver le stage actif (le plus restrictif applicable)
+            trail_pct = config.TRAILING_STOP_PCT
+            activated = False
+            for threshold, pct in stages:
+                if gain_pct >= threshold:
+                    trail_pct = pct
+                    activated = True
+
+            if activated:
+                new_stop = self.highest_price * (1 - trail_pct)
                 if self.trailing_stop is None or new_stop > self.trailing_stop:
                     self.trailing_stop = new_stop
             if self.trailing_stop is not None and current_price <= self.trailing_stop:
@@ -52,8 +68,16 @@ class Position:
             if current_price < self.lowest_price:
                 self.lowest_price = current_price
             gain_pct = (self.entry_price - self.lowest_price) / self.entry_price
-            if gain_pct >= config.TRAILING_STOP_ACTIVATION:
-                new_stop = self.lowest_price * (1 + config.TRAILING_STOP_PCT)
+
+            trail_pct = config.TRAILING_STOP_PCT
+            activated = False
+            for threshold, pct in stages:
+                if gain_pct >= threshold:
+                    trail_pct = pct
+                    activated = True
+
+            if activated:
+                new_stop = self.lowest_price * (1 + trail_pct)
                 if self.trailing_stop is None or new_stop < self.trailing_stop:
                     self.trailing_stop = new_stop
             if self.trailing_stop is not None and current_price >= self.trailing_stop:

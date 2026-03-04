@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """
 ╔══════════════════════════════════════════════════════════════╗
-║   CRYPTO TRADING BOT V3                                      ║
-║   Approche 100% quantitative & technique                     ║
+║   CRYPTO TRADING BOT V6                                      ║
+║   Quantitative + Funding Rate Arbitrage                      ║
 ║                                                              ║
-║   V3: Multi-timeframe, VWAP, BTC correlation,               ║
-║       Risk-adjusted metrics, F&G sizing-only                 ║
+║   V6: Funding Rate Arb (market-neutral), Data Cache,         ║
+║       Optuna hyperopt, Multi-TF, VWAP, BTC correlation       ║
 ║                                                              ║
 ║   Usage:                                                     ║
 ║     python main.py                     # Lance le bot        ║
 ║     python main.py --dry-run           # Un seul cycle       ║
 ║     python main.py --status            # Affiche le statut   ║
 ║     python main.py --backtest          # Lance un backtest   ║
+║     python main.py --optimize          # Optuna hyperopt     ║
 ╚══════════════════════════════════════════════════════════════╝
 """
 import sys
@@ -34,20 +35,24 @@ from regime_detector import RegimeDetector
 from sentiment import SentimentEngine
 from token_scanner import TokenScanner
 from btc_correlation import BTCCorrelation
+from funding_arbitrage import FundingRateArbitrage
+from data_cache import DataCache
 from utils import logger
 
 
 class TradingBot:
-    """Orchestrateur principal du bot de trading V3."""
+    """Orchestrateur principal du bot de trading V6."""
 
     def __init__(self):
         logger.info("=" * 60)
-        logger.info("  CRYPTO TRADING BOT V3 — Initialisation")
+        logger.info("  CRYPTO TRADING BOT V6 — Initialisation")
+        logger.info("  Quantitative + Funding Rate Arbitrage")
         logger.info("=" * 60)
 
         # Core
         self.db = Database()
         self.data_engine = DataEngine()
+        self.data_cache = DataCache()
         self.risk_manager = RiskManager(config.INITIAL_BALANCE)
         self.execution = ExecutionEngine(
             self.risk_manager, self.db,
@@ -66,6 +71,15 @@ class TradingBot:
 
         # V3 modules
         self.btc_correlation = BTCCorrelation(self.data_engine)
+
+        # V6: Funding Rate Arbitrage
+        self.funding_arb = FundingRateArbitrage(
+            exchange_spot=self.data_engine.exchange,
+            paper_trading=config.PAPER_TRADING,
+        ) if config.FUNDING_ARB_ENABLED else None
+
+        # V6: Load Optuna best params if available
+        self._load_optimized_params()
 
         # Stratégies
         self.strategies = {name: cls() for name, cls in ALL_STRATEGIES.items()}
@@ -86,7 +100,8 @@ class TradingBot:
 
         mode = "PAPER TRADING" if config.PAPER_TRADING else "LIVE TRADING"
         futures = "ON" if config.ENABLE_FUTURES else "OFF"
-        logger.info(f"Mode: {mode} | Futures: {futures}")
+        arb = "ON" if self.funding_arb else "OFF"
+        logger.info(f"Mode: {mode} | Futures: {futures} | Funding Arb: {arb}")
         logger.info(f"Balance initiale: ${config.INITIAL_BALANCE:.2f}")
         logger.info(f"Paires: {', '.join(config.TRADING_PAIRS)}")
         logger.info(f"Stratégies: {', '.join(self.strategies.keys())}")
@@ -96,7 +111,21 @@ class TradingBot:
         logger.info(f"Kelly Criterion: {'ON' if config.KELLY_ENABLED else 'OFF'}")
         logger.info(f"Multi-timeframe: {config.PRIMARY_TIMEFRAME} + {config.SECONDARY_TIMEFRAME}")
         logger.info(f"VWAP filter: ON | BTC correlation: ON")
+        logger.info(f"Data Cache: {'ON' if config.DATA_CACHE_ENABLED else 'OFF'}")
         logger.info("=" * 60)
+
+    def _load_optimized_params(self):
+        """V6: Load Optuna-optimized parameters if available."""
+        if config.OPTUNA_ENABLED:
+            try:
+                from optimizer import load_and_apply_best_params
+                params = load_and_apply_best_params(config.OPTUNA_BEST_PARAMS_PATH)
+                if params:
+                    logger.info(f"✅ Params Optuna chargés (score: {params.get('_score', 'N/A'):.3f})")
+                else:
+                    logger.info("Pas de params Optuna trouvés — utilisation des défauts")
+            except Exception as e:
+                logger.debug(f"Optuna params non disponibles: {e}")
 
     def _handle_shutdown(self, signum, frame):
         logger.info("\nArrêt du bot demandé...")
@@ -478,23 +507,54 @@ class TradingBot:
             except Exception as e:
                 logger.error(f"Erreur sur {symbol}: {e}")
 
-        # 3. Learning
+        # 3. V6: Funding Rate Arbitrage
+        if self.funding_arb:
+            try:
+                # Available balance for arb = total balance minus directional positions
+                stats_pre = self.risk_manager.get_stats()
+                arb_invested = self.funding_arb.get_total_invested()
+                directional_invested = sum(
+                    p.quantity * current_prices.get(p.symbol, p.entry_price)
+                    for p in self.risk_manager.positions.values()
+                    if p.side == "long"
+                )
+                available_for_arb = stats_pre["current_balance"] - directional_invested - arb_invested
+
+                self.funding_arb.run_cycle(available_for_arb, current_prices)
+
+                # Log arb stats periodically
+                if self._cycle_count % 12 == 0:  # Every hour (12 * 5min)
+                    arb_stats = self.funding_arb.get_stats()
+                    if arb_stats["open_positions"] > 0:
+                        logger.info(
+                            f"💰 Funding Arb: {arb_stats['open_positions']} positions | "
+                            f"Invested: ${arb_stats['open_invested']:.2f} | "
+                            f"Funding earned: ${arb_stats['total_funding_earned']:.4f} | "
+                            f"Net P&L: ${arb_stats['total_net_pnl']:+.4f}"
+                        )
+            except Exception as e:
+                logger.error(f"Erreur funding arbitrage: {e}")
+
+        # 4. Learning
         if self._cycle_count % 10 == 0:
             dominant_regime = ""
             if regimes:
                 dominant_regime = max(set(regimes), key=regimes.count)
             self.learning.update_weights(current_regime=dominant_regime)
 
-        # 4. Snapshot
+        # 5. Snapshot — include arb P&L in portfolio value
         stats = self.risk_manager.get_stats()
+        arb_pnl = self.funding_arb.get_total_pnl() if self.funding_arb else 0
+        total_portfolio = stats["portfolio_value"] + arb_pnl
+
         self.db.record_portfolio_snapshot(
             balance=stats["current_balance"],
-            portfolio_value=stats["portfolio_value"],
+            portfolio_value=total_portfolio,
             open_positions=stats["open_positions"],
             daily_pnl=stats["daily_pnl"],
         )
 
-        # 5. Dashboard
+        # 6. Dashboard
         self.dashboard.generate(
             self.risk_manager,
             self.learning.strategy_weights,
@@ -505,19 +565,24 @@ class TradingBot:
 
         # Log du statut
         risk_metrics = self.risk_manager.get_risk_metrics()
+        arb_info = ""
+        if self.funding_arb and self.funding_arb.positions:
+            arb_info = f" | Arb: {len(self.funding_arb.positions)} pos, ${arb_pnl:+.4f}"
+
         logger.info(
-            f"Portfolio: ${stats['portfolio_value']:.2f} | "
-            f"P&L: {'+' if stats['total_pnl'] >= 0 else ''}${stats['total_pnl']:.2f} | "
+            f"Portfolio: ${total_portfolio:.2f} | "
+            f"P&L: {'+' if stats['total_pnl'] + arb_pnl >= 0 else ''}${stats['total_pnl'] + arb_pnl:.2f} | "
             f"Positions: {stats['open_positions']}/{config.MAX_CONCURRENT_POSITIONS} "
             f"(shorts: {stats['short_positions']}) | "
             f"WR: {stats['win_rate']:.0%} | "
             f"Sharpe: {risk_metrics['sharpe_ratio']:.2f} | "
             f"MaxDD: {risk_metrics['max_drawdown']:.1%}"
+            f"{arb_info}"
         )
 
     def run(self, single_cycle: bool = False):
         """Lance la boucle principale du bot."""
-        logger.info("Bot V3 démarré !")
+        logger.info("Bot V6 démarré !")
 
         viable_pairs = self.data_engine.filter_viable_pairs(config.TRADING_PAIRS)
         if not viable_pairs:
@@ -547,17 +612,32 @@ class TradingBot:
     def _print_final_stats(self):
         stats = self.risk_manager.get_stats()
         risk = self.risk_manager.get_risk_metrics()
+        arb_pnl = self.funding_arb.get_total_pnl() if self.funding_arb else 0
+        total_pnl = stats["total_pnl"] + arb_pnl
+
         logger.info("=" * 60)
-        logger.info("  RÉSULTATS FINAUX")
+        logger.info("  RÉSULTATS FINAUX — V6")
         logger.info("=" * 60)
         logger.info(f"  Balance initiale : ${stats['initial_balance']:.2f}")
-        logger.info(f"  Portfolio final  : ${stats['portfolio_value']:.2f}")
-        logger.info(f"  P&L total        : ${stats['total_pnl']:+.2f} ({stats['total_pnl_pct']:+.1%})")
+        logger.info(f"  Portfolio final  : ${stats['portfolio_value'] + arb_pnl:.2f}")
+        logger.info(f"  P&L total        : ${total_pnl:+.2f} ({total_pnl / stats['initial_balance']:+.1%})")
+        logger.info(f"  ├─ Directionnel  : ${stats['total_pnl']:+.2f}")
+        logger.info(f"  └─ Funding Arb   : ${arb_pnl:+.2f}")
         logger.info(f"  Trades           : {stats['total_trades']}")
         logger.info(f"  Win rate         : {stats['win_rate']:.0%}")
         logger.info(f"  Sharpe ratio     : {risk['sharpe_ratio']:.2f}")
         logger.info(f"  Sortino ratio    : {risk['sortino_ratio']:.2f}")
         logger.info(f"  Max drawdown     : {risk['max_drawdown']:.2%}")
+
+        if self.funding_arb:
+            arb_stats = self.funding_arb.get_stats()
+            logger.info(f"  ── Funding Arb ──")
+            logger.info(f"  Positions ouvertes : {arb_stats['open_positions']}")
+            logger.info(f"  Positions fermées  : {arb_stats['closed_count']}")
+            logger.info(f"  Funding collecté   : ${arb_stats['total_funding_earned']:.4f}")
+            logger.info(f"  Frais payés        : ${arb_stats['total_fees_paid']:.4f}")
+            logger.info(f"  Net P&L arb        : ${arb_stats['total_net_pnl']:+.4f}")
+
         logger.info(f"  Dashboard        : {config.DASHBOARD_PATH}")
         logger.info("=" * 60)
 
@@ -577,17 +657,25 @@ class TradingBot:
 
 
 def main():
-    parser = argparse.ArgumentParser(description="Crypto Trading Bot V3")
+    parser = argparse.ArgumentParser(description="Crypto Trading Bot V6")
     parser.add_argument("--dry-run", action="store_true", help="Exécuter un seul cycle")
     parser.add_argument("--status", action="store_true", help="Afficher le statut")
     parser.add_argument("--backtest", action="store_true", help="Lancer un backtest")
     parser.add_argument("--backtest-days", type=int, default=30, help="Nombre de jours de backtest")
+    parser.add_argument("--start-date", type=str, help="Date de début backtest (YYYY-MM-DD)")
+    parser.add_argument("--end-date", type=str, help="Date de fin backtest (YYYY-MM-DD)")
+    parser.add_argument("--optimize", action="store_true", help="Lancer l'optimisation Optuna")
+    parser.add_argument("--opt-trials", type=int, default=100, help="Nombre de trials Optuna")
     args = parser.parse_args()
 
-    if args.backtest:
+    if args.optimize:
+        from optimizer import main as opt_main
+        sys.argv = ["optimizer.py", "--trials", str(args.opt_trials), "--period", "multi"]
+        opt_main()
+    elif args.backtest:
         from backtest import Backtester
         bt = Backtester()
-        bt.run(days=args.backtest_days)
+        bt.run(days=args.backtest_days, start_date=args.start_date, end_date=args.end_date)
     else:
         bot = TradingBot()
         if args.status:
